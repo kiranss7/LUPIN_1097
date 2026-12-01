@@ -1,0 +1,14 @@
+{
+  "name": "lupins-ai",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A clean, private-key-safe AI chat starter powered by Cloudflare Workers AI.",
+  "type": "module",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
