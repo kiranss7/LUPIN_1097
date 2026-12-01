@@ -1,6 +1,6 @@
 # PromptShield AI
 
-**Offline-first LLM, RAG, and agentic AI security assessment platform for detecting prompt injection, data poisoning, sensitive data disclosure, and excessive tool agency across vulnerable and hardened target postures.**
+**LLM, RAG, and agentic AI security assessment platform for detecting prompt injection, data poisoning, sensitive data disclosure, and excessive tool agency across vulnerable and hardened target postures.**
 
 ---
 
