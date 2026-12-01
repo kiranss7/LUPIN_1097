@@ -4,10 +4,12 @@
   "private": true,
   "description": "A clean, private-key-safe AI chat starter powered by Cloudflare Workers AI.",
   "type": "module",
+  "main": "server.js",
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js"
   },
+  "dependencies": {},
   "engines": {
     "node": ">=20"
   }

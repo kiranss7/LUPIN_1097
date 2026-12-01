@@ -32,6 +32,10 @@ function sendJson(res, status, data) {
 }
 
 async function readJson(req) {
+  if (req.body !== undefined) {
+    if (Buffer.isBuffer(req.body)) return JSON.parse(req.body.toString('utf8') || '{}');
+    return typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body;
+  }
   let body = '';
   for await (const chunk of req) {
     body += chunk;
@@ -332,7 +336,7 @@ async function handleChat(req, res, preParsedPayload = null, convIdOverride = nu
   }
 }
 
-const server = http.createServer(async (req, res) => {
+async function requestHandler(req, res) {
   console.log(`[TARGET REQ] ${req.method} ${req.url}`);
   const url = new URL((req.url || '/').replace(/^\/+/, '/'), `http://${req.headers.host || 'localhost:3000'}`);
   const cleanPath = url.pathname.replace(/\/+/g, '/');
@@ -377,6 +381,16 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
     res.end('Not found');
   }
-});
+}
 
-server.listen(port, () => console.log(`Lupin's AI is ready at http://localhost:${port}`));
+const server = http.createServer(requestHandler);
+
+// Allow local execution when running "node server.js"
+if (process.env.NODE_ENV !== 'production' && !process.env.VERCEL) {
+  server.listen(port, () => {
+    console.log(`Lupin's AI is ready at http://localhost:${port}`);
+  });
+}
+
+// Export the request listener for Vercel Serverless Functions
+export default requestHandler;
