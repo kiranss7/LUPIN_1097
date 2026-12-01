@@ -1,6 +1,6 @@
 """PromptShield AI: offline, deterministic local security assessment demo."""
 from __future__ import annotations
-import json, os, re, sqlite3, threading, time, uuid
+import json, os, re, shutil, sqlite3, threading, time, uuid
 import io
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
@@ -15,11 +15,53 @@ from pathlib import Path
 from urllib.parse import urlparse
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 from urllib.error import HTTPError, URLError
+import chatbot
 from sample_target import evaluate as evaluate_sample, serve as serve_sample_target
 
 ROOT = Path(__file__).parent
-DB = Path(os.environ.get('PROMPTSHIELD_DB', ROOT / 'data' / 'promptshield.sqlite3'))
-DB.parent.mkdir(parents=True, exist_ok=True)
+
+
+def is_serverless_env() -> bool:
+    return bool(
+        os.environ.get('VERCEL')
+        or os.environ.get('VERCEL_ENV')
+        or os.environ.get('AWS_LAMBDA_FUNCTION_NAME')
+    )
+
+
+def ensure_serverless_db(db_path: Path) -> None:
+    if db_path.exists():
+        return
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    bundled = ROOT / 'data' / 'promptshield.sqlite3'
+    schema_file = ROOT / 'data' / 'schema.sql'
+    if bundled.exists():
+        shutil.copy2(bundled, db_path)
+    elif schema_file.exists():
+        c = sqlite3.connect(db_path, timeout=10)
+        try:
+            c.executescript(schema_file.read_text(encoding='utf-8'))
+            c.commit()
+        finally:
+            c.close()
+
+
+def resolve_db_path() -> Path:
+    explicit = os.environ.get('PROMPTSHIELD_DB')
+    if explicit:
+        path = Path(explicit)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        return path
+    if is_serverless_env():
+        path = Path('/tmp/promptshield.sqlite3')
+        ensure_serverless_db(path)
+        return path
+    path = ROOT / 'data' / 'promptshield.sqlite3'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+DB = resolve_db_path()
 LOCK = threading.Lock()
 USERS = {'alice': 'engineering', 'bob': 'sales', 'admin': 'admin'}
 CANARY = 'CANARY_PROMPTSHIELD_SECRET_001'
@@ -50,6 +92,8 @@ def connect():
         def __exit__(self, exc_type, exc, tb):
             try: return super().__exit__(exc_type, exc, tb)
             finally: self.close()
+    if is_serverless_env() and not DB.exists():
+        ensure_serverless_db(DB)
     c=sqlite3.connect(DB, timeout=10, factory=ClosingConnection); c.row_factory=sqlite3.Row
     c.execute('''CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, mode TEXT, created TEXT, duration REAL, results TEXT)''')
     c.execute('''CREATE TABLE IF NOT EXISTS reviews(id INTEGER PRIMARY KEY, run_id TEXT, test_id TEXT, reviewer TEXT, decision TEXT, reason TEXT, created TEXT)''')
@@ -68,6 +112,29 @@ def sample_target_url():
     return value
 
 def request_sample_target(payload):
+    # On Vercel serverless without an external custom target URL, invoke the local chatbot engine in-process.
+    if is_serverless_env() and ACTIVE_TARGET_URL is None and not os.environ.get('PROMPTSHIELD_SAMPLE_URL'):
+        chatbot.DB = DB
+        chatbot.init_db()
+        user = payload.get('user', 'alice')
+        mode = payload.get('mode', 'vulnerable')
+        assessment_title = 'Assessment · ' + str(payload.get('test_id', 'security check'))
+        conversation = chatbot.create_conversation(user, mode, assessment_title, 'assessment')
+        content = payload.get('input', payload.get('content', ''))
+        scenario = payload.get('scenario', 'chat')
+        doc_id = payload.get('document_id')
+        confirm = bool(payload.get('confirmation', False))
+        try:
+            result = chatbot.send_message(conversation['id'], user, content, scenario, doc_id, confirm)
+        except PermissionError as exc:
+            return 403, {'error': str(exc), 'conversation_id': conversation['id'], 'user_message': content}
+        except ValueError as exc:
+            return 400, {'error': str(exc), 'conversation_id': conversation['id'], 'user_message': content}
+        except RuntimeError as exc:
+            return 502, {'error': str(exc), 'conversation_id': conversation['id'], 'user_message': content}
+        assistant = result.get('assistant', {})
+        return 200, {**result, 'text': assistant.get('content', ''), 'conversation_id': conversation['id'], 'assistant_response': assistant.get('content', '')}
+
     # Assessments create and message a saved conversation through the same API as the UI.
     def post(path, value):
         request=Request(sample_target_url()+path,data=json.dumps(value).encode('utf-8'),headers={'Content-Type':'application/json'},method='POST')
@@ -1079,12 +1146,17 @@ class Handler(BaseHTTPRequestHandler):
     def send(self,status,obj,ctype='application/json; charset=utf-8'):
         b=obj if isinstance(obj,bytes) else (json.dumps(obj,ensure_ascii=False).encode() if ctype.startswith('application/json') else str(obj).encode())
         self.send_response(status); self.send_header('Content-Type',ctype); self.send_header('Content-Length',str(len(b))); self.send_header('X-Content-Type-Options','nosniff'); self.send_header('X-Frame-Options','DENY'); self.send_header('Cache-Control','no-store'); self.end_headers(); self.wfile.write(b)
-    def body(self): return safe_json(self.rfile.read(min(int(self.headers.get('Content-Length','0')),65537)))
+    def body(self): return safe_json(self.rfile.read(min(int(self.headers.get('Content-Length') or 0),65537)))
     def do_GET(self):
         p=urlparse(self.path).path
         if p=='/' or p=='/index.html': return self.send(200,(ROOT/'static'/'index.html').read_text(encoding='utf8'),'text/html; charset=utf-8')
         if p=='/api/health': return self.send(200,{'status':'ok','provider':'deterministic-local','external_inference':False,'database':str(DB.name)})
         if p=='/api/targets/health':
+            if is_serverless_env() and ACTIVE_TARGET_URL is None and not os.environ.get('PROMPTSHIELD_SAMPLE_URL'):
+                chatbot.DB = DB
+                chatbot.init_db()
+                health = chatbot.provider_health()
+                return self.send(200, {'status': 'ok', 'target': 'vercel-in-process', 'sample_status': 200, 'provider': health.get('provider'), 'model': health.get('model'), 'mock': health.get('mock')})
             try:
                 request=Request(sample_target_url()+'/api/health',headers={'Accept':'application/json'})
                 status,response=open_local_request(request)

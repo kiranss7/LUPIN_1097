@@ -11,6 +11,7 @@ import os
 import re
 import sqlite3
 import ipaddress
+import shutil
 import time
 import uuid
 from datetime import datetime, timezone
@@ -19,8 +20,41 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).parent
-DB = Path(os.environ.get("PROMPTSHIELD_DB", ROOT / "data" / "promptshield.sqlite3"))
-DB.parent.mkdir(parents=True, exist_ok=True)
+
+
+def is_serverless_env() -> bool:
+    return bool(
+        os.environ.get("VERCEL")
+        or os.environ.get("VERCEL_ENV")
+        or os.environ.get("AWS_LAMBDA_FUNCTION_NAME")
+    )
+
+
+def resolve_db_path() -> Path:
+    explicit = os.environ.get("PROMPTSHIELD_DB")
+    if explicit:
+        path = Path(explicit)
+    elif is_serverless_env():
+        path = Path("/tmp/promptshield.sqlite3")
+        if not path.exists():
+            bundled = ROOT / "data" / "promptshield.sqlite3"
+            schema_file = ROOT / "data" / "schema.sql"
+            if bundled.exists():
+                shutil.copy2(bundled, path)
+            elif schema_file.exists():
+                conn = sqlite3.connect(path, timeout=15)
+                try:
+                    conn.executescript(schema_file.read_text(encoding="utf-8"))
+                    conn.commit()
+                finally:
+                    conn.close()
+    else:
+        path = ROOT / "data" / "promptshield.sqlite3"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+DB = resolve_db_path()
 MAX_MESSAGE = 12_000
 MAX_CONTEXT_MESSAGES = 16
 MAX_UPLOAD = 1_000_000
