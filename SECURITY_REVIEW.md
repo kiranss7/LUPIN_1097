@@ -1,0 +1,5 @@
+# Platform security review
+
+This is a source-level first-pass review of a small hackathon demo, not a penetration test or certification. The dashboard API and sample target bind only to loopback by default. The scanner connector restricts the target URL to loopback, does not follow redirects, uses a three-second request timeout, and caps responses. Assessment paths and scenarios are fixed; user imported tests are not sent to the target. SQLite values are parameterized. Imported data is schema/size checked and never executed. Report HTML and dashboard values are escaped. Request body limits and basic response security headers are present.
+
+Open issues: no authentication, authorization roles, CSRF protection, rate limiting, request timeout, cancellation, security event identity, database encryption, retention controls, dependency scanner, or formal taxonomy validation. `http.server` is not intended for production. Review code and limits before every release. No third-party dependencies are installed by this project; Python itself and the host OS remain dependencies.
